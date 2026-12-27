@@ -18,13 +18,40 @@ export interface Diagnosis {
   recommended_steps: RecommendedStep[]
 }
 
+export type IncidentStatus = 'analyzed' | 'partial' | 'failed'
+export type AgentStatus = 'ok' | 'failed' | 'timeout' | 'skipped'
+
+export interface SpecialistFinding {
+  relevant: boolean
+  summary: string
+  suspected_cause: string | null
+  confidence: Confidence
+  evidence: string[]
+  recommended_steps: RecommendedStep[]
+}
+
+export interface AgentRun {
+  agent: string
+  attempt: number
+  status: AgentStatus
+  provider: string | null
+  model: string | null
+  latency_ms: number | null
+  input_tokens: number | null
+  output_tokens: number | null
+  finding: SpecialistFinding | null
+  error: string | null
+}
+
 export interface Incident {
   id: string
   source: Source
   service: string | null
-  status: 'analyzed' | 'failed'
+  status: IncidentStatus
   diagnosis: Diagnosis | null
   error: string | null
+  warnings: string[]
+  attempts: number
   model: string | null
   input_tokens: number | null
   output_tokens: number | null
@@ -33,6 +60,7 @@ export interface Incident {
 
 export interface IncidentDetail extends Incident {
   raw_logs: string
+  agent_runs: AgentRun[]
 }
 
 export interface IncidentCreate {
@@ -70,5 +98,7 @@ export const api = {
     request<IncidentDetail>('/api/v1/incidents', { method: 'POST', body: JSON.stringify(payload) }),
   listIncidents: () => request<Incident[]>('/api/v1/incidents'),
   getIncident: (id: string) => request<IncidentDetail>(`/api/v1/incidents/${id}`),
+  retryIncident: (id: string) =>
+    request<IncidentDetail>(`/api/v1/incidents/${id}/retry`, { method: 'POST' }),
   health: () => request<{ status: string }>('/health'),
 }

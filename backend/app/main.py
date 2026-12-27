@@ -7,22 +7,26 @@ from fastapi import Depends, FastAPI, HTTPException, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.analysis import Analyzer, build_analyzer
+from app.agents.orchestrator import build_analyzer
+from app.analysis import Analyzer
 from app.config import get_settings
-from app.db import Base, engine, get_session
+from app.db import Base, check_schema, engine, get_session
+from app.errors import InvalidLogsError
 from app.models import Incident
+from app.preprocess import LogPreprocessor
 from app.schemas import IncidentCreate, IncidentDetail, IncidentRead
-from app.workflow import run_incident_workflow
+from app.workflow import retry_incident_workflow, run_incident_workflow
 
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    # Good enough for the starter; switch to Alembic migrations once the schema grows.
+    # Good enough for now; switch to Alembic migrations at the next schema change.
     Base.metadata.create_all(engine)
+    check_schema(engine)
     yield
 
 
-app = FastAPI(title="AI Incident Response Agent", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="AI Incident Response Agent", version="0.2.0", lifespan=lifespan)
 
 
 @lru_cache
@@ -30,8 +34,14 @@ def get_analyzer() -> Analyzer:
     return build_analyzer(get_settings())
 
 
+@lru_cache
+def get_preprocessor() -> LogPreprocessor:
+    return LogPreprocessor(get_settings().analysis_max_chars)
+
+
 DbSession = Annotated[Session, Depends(get_session)]
 AnalyzerDep = Annotated[Analyzer, Depends(get_analyzer)]
+PreprocessorDep = Annotated[LogPreprocessor, Depends(get_preprocessor)]
 
 
 @app.get("/health")
@@ -44,10 +54,28 @@ def create_incident(
     payload: IncidentCreate,
     db: DbSession,
     analyzer: AnalyzerDep,
+    preprocessor: PreprocessorDep,
 ) -> Incident:
-    if len(payload.logs) > get_settings().max_log_chars:
-        raise HTTPException(status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, "Logs are too large.")
-    return run_incident_workflow(payload, analyzer, db)
+    if len(payload.logs) > get_settings().max_request_chars:
+        raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "Logs are too large.")
+    try:
+        prepared = preprocessor.prepare(payload.logs)
+    except InvalidLogsError as exc:
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+    return run_incident_workflow(payload, prepared, analyzer, db)
+
+
+@app.post("/api/v1/incidents/{incident_id}/retry", response_model=IncidentDetail)
+def retry_incident(
+    incident_id: uuid.UUID,
+    db: DbSession,
+    analyzer: AnalyzerDep,
+    preprocessor: PreprocessorDep,
+) -> Incident:
+    incident = _get_or_404(db, incident_id)
+    if incident.status == "analyzed":
+        raise HTTPException(status.HTTP_409_CONFLICT, "Incident is already fully analyzed.")
+    return retry_incident_workflow(incident, preprocessor, analyzer, db)
 
 
 @app.get("/api/v1/incidents", response_model=list[IncidentRead])
@@ -58,6 +86,10 @@ def list_incidents(db: DbSession, limit: int = 50) -> list[Incident]:
 
 @app.get("/api/v1/incidents/{incident_id}", response_model=IncidentDetail)
 def get_incident(incident_id: uuid.UUID, db: DbSession) -> Incident:
+    return _get_or_404(db, incident_id)
+
+
+def _get_or_404(db: Session, incident_id: uuid.UUID) -> Incident:
     incident = db.get(Incident, incident_id)
     if incident is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Incident not found.")

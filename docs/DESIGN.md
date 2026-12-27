@@ -39,7 +39,7 @@ An AI-assisted incident response service that:
 - No multi-tenancy, SSO, or role-based access control beyond a simple reviewer identity.
 - No cloud deployment (AWS is Phase 3).
 - No real-time streaming ingestion (Kafka, Fluent Bit, etc.) — HTTP push only.
-- No multi-agent orchestration (LangGraph is Phase 2).
+- ~~No multi-agent orchestration~~: superseded. An in-process lead/specialist hierarchy has shipped (see §14). LangGraph is still Phase 2.
 
 ---
 
@@ -545,6 +545,27 @@ Assumptions per analyzed incident: ~4,000 input tokens (logs + similar incidents
 
 ### Phase 1 — MVP (this document)
 Ingestion → parse → classify → Claude Haiku analysis → Postgres → dashboard → human approval.
+
+### Phase 1.5: Hierarchical agents and resilience (done)
+- **Lead orchestrator:**
+  - Rule-based triage.
+  - Concurrent **security / performance / database** specialists, each with a timeout.
+  - The **root-cause** agent synthesizes the final `Diagnosis` from the logs and the specialist findings.
+  - `ANALYSIS_MODE=single` keeps the one-call path.
+- **Provider-agnostic LLM layer** (`app/llm/`):
+  - Per-call timeouts.
+  - Retries with jittered backoff, for retryable errors only.
+  - A circuit breaker per provider.
+  - One repair call on invalid structured output.
+  - Ordered provider failover.
+- **Degraded modes:**
+  - The `partial` status.
+  - A deterministic fallback diagnosis from specialist findings.
+  - `POST /incidents/{id}/retry`, with the attempt recorded on each `agent_runs` row.
+- **Input hardening:** binary and empty rejection, ANSI/NUL stripping, secret redaction, repeat collapsing, smart truncation, quality and unverified-evidence warnings.
+- **Still open:**
+  - Async processing (202 + polling), because multi-agent requests can take tens of seconds.
+  - Alembic migrations.
 
 ### Phase 2 — Orchestration & integrations
 - **LangGraph orchestration:** replace `ClaudeAnalysisService` with a `LangGraphAnalysisService` implementing the same `AnalysisService` interface. A multi-step graph: triage → gather context (KB search as a tool, fetch more log windows) → diagnose → plan remediation → self-check. Human approval becomes an explicit interrupt node.

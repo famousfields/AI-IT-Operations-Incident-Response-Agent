@@ -4,7 +4,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
-# ---- Claude output (structured outputs schema) ----
+Confidence = Literal["low", "medium", "high"]
+
+# ---- LLM output (structured outputs schemas) ----
 
 
 class RecommendedStep(BaseModel):
@@ -18,12 +20,26 @@ class RecommendedStep(BaseModel):
 class Diagnosis(BaseModel):
     summary: str
     probable_root_cause: str
-    confidence: Literal["low", "medium", "high"]
+    confidence: Confidence
     evidence: list[str] = Field(description="Exact log lines that support the diagnosis.")
     recommended_steps: list[RecommendedStep]
 
 
+class SpecialistFinding(BaseModel):
+    relevant: bool = Field(
+        description="False if the logs show nothing in this specialist's domain."
+    )
+    summary: str
+    suspected_cause: str | None = None
+    confidence: Confidence
+    evidence: list[str] = Field(description="Exact log lines that support the finding.")
+    recommended_steps: list[RecommendedStep]
+
+
 # ---- API ----
+
+IncidentStatus = Literal["analyzed", "partial", "failed"]
+AgentStatus = Literal["ok", "failed", "timeout", "skipped"]
 
 
 class IncidentCreate(BaseModel):
@@ -32,15 +48,32 @@ class IncidentCreate(BaseModel):
     logs: str = Field(min_length=1)
 
 
+class AgentRunRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    agent: str
+    attempt: int
+    status: AgentStatus
+    provider: str | None
+    model: str | None
+    latency_ms: int | None
+    input_tokens: int | None
+    output_tokens: int | None
+    finding: SpecialistFinding | None
+    error: str | None
+
+
 class IncidentRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: uuid.UUID
     source: str
     service: str | None
-    status: str
+    status: IncidentStatus
     diagnosis: Diagnosis | None
     error: str | None
+    warnings: list[str]
+    attempts: int
     model: str | None
     input_tokens: int | None
     output_tokens: int | None
@@ -49,3 +82,4 @@ class IncidentRead(BaseModel):
 
 class IncidentDetail(IncidentRead):
     raw_logs: str
+    agent_runs: list[AgentRunRead]

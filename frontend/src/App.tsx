@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import { api } from './api'
 import type { Incident, IncidentDetail, Source } from './api'
+import { AgentRunsView, Badge, Evidence, Steps } from './AgentRunsView'
 import { SAMPLES } from './samples'
 import './App.css'
 
-const MAX_CHARS = 200_000
+const MAX_CHARS = 1_000_000
 
 function formatTime(iso: string) {
   // Backend timestamps are UTC; SQLite returns them without a zone suffix.
@@ -12,11 +13,15 @@ function formatTime(iso: string) {
   return d.toLocaleString()
 }
 
-function Badge({ kind, children }: { kind: string; children: React.ReactNode }) {
-  return <span className={`badge badge-${kind}`}>{children}</span>
-}
-
-function IncidentView({ incident }: { incident: IncidentDetail }) {
+function IncidentView({
+  incident,
+  onRetry,
+  retrying,
+}: {
+  incident: IncidentDetail
+  onRetry: () => void
+  retrying: boolean
+}) {
   const d = incident.diagnosis
   return (
     <div className="card">
@@ -32,7 +37,26 @@ function IncidentView({ incident }: { incident: IncidentDetail }) {
           ` · ${incident.input_tokens} in / ${incident.output_tokens} out tokens`}
       </p>
 
-      {incident.error && <div className="error">Analysis failed: {incident.error}</div>}
+      {incident.error && (
+        <div className={incident.status === 'partial' ? 'warning' : 'error'}>
+          {incident.status === 'partial' ? incident.error : `Analysis failed: ${incident.error}`}
+        </div>
+      )}
+      {incident.status !== 'analyzed' && (
+        <button type="button" className="chip" onClick={onRetry} disabled={retrying}>
+          {retrying ? 'Retrying…' : 'Retry analysis'}
+        </button>
+      )}
+
+      {incident.warnings.length > 0 && (
+        <div className="warning">
+          <ul>
+            {incident.warnings.map((w, i) => (
+              <li key={i}>{w}</li>
+            ))}
+          </ul>
+        </div>
+      )}
 
       {d && (
         <>
@@ -43,26 +67,15 @@ function IncidentView({ incident }: { incident: IncidentDetail }) {
           <p>{d.probable_root_cause}</p>
 
           <h3>Evidence</h3>
-          <ul className="evidence">
-            {d.evidence.map((line, i) => (
-              <li key={i}>
-                <code>{line}</code>
-              </li>
-            ))}
-          </ul>
+          <Evidence lines={d.evidence} />
 
           <h3>Recommended steps</h3>
           <p className="muted">Suggestions only — nothing is executed automatically.</p>
-          <ol className="steps">
-            {d.recommended_steps.map((s, i) => (
-              <li key={i} className={`step step-${s.risk}`}>
-                <Badge kind={s.risk}>{s.risk}</Badge> {s.description}
-                {s.command && <pre>{s.command}</pre>}
-              </li>
-            ))}
-          </ol>
+          <Steps steps={d.recommended_steps} />
         </>
       )}
+
+      <AgentRunsView runs={incident.agent_runs} attempts={incident.attempts} />
 
       <details>
         <summary>Raw logs</summary>
@@ -83,6 +96,7 @@ export default function App() {
   const [listError, setListError] = useState<string | null>(null)
   const [selected, setSelected] = useState<IncidentDetail | null>(null)
   const [backendUp, setBackendUp] = useState<boolean | null>(null)
+  const [retrying, setRetrying] = useState(false)
 
   const refresh = useCallback(async () => {
     try {
@@ -105,6 +119,18 @@ export default function App() {
       setSelected(await api.getIncident(id))
     } catch (e) {
       setListError(e instanceof Error ? e.message : String(e))
+    }
+  }
+
+  async function retry(id: string) {
+    setRetrying(true)
+    try {
+      setSelected(await api.retryIncident(id))
+      await refresh()
+    } catch (e) {
+      setListError(e instanceof Error ? e.message : String(e))
+    } finally {
+      setRetrying(false)
     }
   }
 
@@ -133,7 +159,7 @@ export default function App() {
     <div className="app">
       <header>
         <h1>AI Incident Response Agent</h1>
-        <span className="muted">Stage 1 · ingest → Claude analysis → store</span>
+        <span className="muted">lead agent → security · performance · database → root cause</span>
         <span className={`dot ${backendUp === null ? '' : backendUp ? 'up' : 'down'}`}>
           {backendUp === null ? 'checking…' : backendUp ? 'backend online' : 'backend offline'}
         </span>
@@ -192,13 +218,14 @@ export default function App() {
               />
             </label>
             <div className={`muted counter ${tooLong ? 'over' : ''}`}>
-              {logs.length.toLocaleString()} / {MAX_CHARS.toLocaleString()} characters
+              {logs.length.toLocaleString()} / {MAX_CHARS.toLocaleString()} characters · long logs
+              are trimmed to the start, end and error context
             </div>
 
             {formError && <div className="error">{formError}</div>}
 
             <button type="submit" className="primary" disabled={submitting || !logs.trim() || tooLong}>
-              {submitting ? 'Analyzing with Claude…' : 'Analyze'}
+              {submitting ? 'Running specialist agents…' : 'Analyze'}
             </button>
           </form>
 
@@ -235,10 +262,14 @@ export default function App() {
 
         <section className="col">
           {selected ? (
-            <IncidentView incident={selected} />
+            <IncidentView
+              incident={selected}
+              onRetry={() => void retry(selected.id)}
+              retrying={retrying}
+            />
           ) : (
             <div className="card empty">
-              <p>Submit logs or pick an incident to see Claude's diagnosis.</p>
+              <p>Submit logs or pick an incident to see the agents' diagnosis.</p>
             </div>
           )}
         </section>

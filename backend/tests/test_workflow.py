@@ -1,12 +1,14 @@
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
-from app.analysis import AnalysisError, AnalysisResult
-from app.db import Base, get_session
-from app.main import app, get_analyzer
+from app.analysis import AgentRunResult, AnalysisError, AnalysisResult
+from app.config import get_settings
+from app.db import Base, check_schema, get_session
+from app.main import app, get_analyzer, get_preprocessor
+from app.preprocess import LogPreprocessor
 from app.schemas import Diagnosis, RecommendedStep
 
 SAMPLE_LOGS = """\
@@ -15,30 +17,57 @@ SAMPLE_LOGS = """\
 2026-12-17T10:02:12Z ERROR checkout-api POST /orders 500
 """
 
+DIAGNOSIS = Diagnosis(
+    summary="Orders failing with 500s.",
+    probable_root_cause="Database connection pool exhausted.",
+    confidence="high",
+    evidence=["psycopg.OperationalError: connection pool exhausted (max=20)"],
+    recommended_steps=[
+        RecommendedStep(description="Check active DB connections", risk="safe"),
+        RecommendedStep(description="Restart checkout-api pods", risk="destructive"),
+    ],
+)
+
+FINDING = {
+    "relevant": True,
+    "summary": "Pool saturated.",
+    "suspected_cause": "Too few connections.",
+    "confidence": "medium",
+    "evidence": [],
+    "recommended_steps": [],
+}
+
 
 class FakeAnalyzer:
-    def __init__(self, fail: bool = False):
-        self.fail = fail
+    def __init__(self, *outcomes: str):
+        """Each call consumes one outcome: "ok", "partial" or "fail" (default "ok")."""
+        self.outcomes = list(outcomes)
         self.calls: list[str] = []
 
     def diagnose(self, logs: str, service: str | None) -> AnalysisResult:
         self.calls.append(logs)
-        if self.fail:
-            raise AnalysisError("Claude API error 529: overloaded")
-        return AnalysisResult(
-            diagnosis=Diagnosis(
-                summary="Orders failing with 500s.",
-                probable_root_cause="Database connection pool exhausted.",
-                confidence="high",
-                evidence=["psycopg.OperationalError: connection pool exhausted (max=20)"],
-                recommended_steps=[
-                    RecommendedStep(description="Check active DB connections", risk="safe"),
-                    RecommendedStep(description="Restart checkout-api pods", risk="destructive"),
-                ],
+        outcome = self.outcomes.pop(0) if self.outcomes else "ok"
+        if outcome == "fail":
+            raise AnalysisError(
+                "gemini: API error 529: overloaded",
+                runs=[AgentRunResult("root_cause", "failed", error="overloaded")],
+            )
+        runs = [
+            AgentRunResult(
+                "database", "ok", provider="gemini", model="m", input_tokens=5, finding=FINDING
             ),
+            AgentRunResult("security", "skipped", error="No matching signals in the logs."),
+            AgentRunResult("root_cause", "ok", provider="gemini", model="m", input_tokens=7),
+        ]
+        if outcome == "partial":
+            runs[0] = AgentRunResult("database", "timeout", error="No response within 90s.")
+        return AnalysisResult(
+            diagnosis=DIAGNOSIS,
             model="claude-haiku-5-5",
             input_tokens=120,
             output_tokens=80,
+            agent_runs=runs,
+            degraded=outcome == "partial",
         )
 
 
@@ -54,54 +83,123 @@ def client_factory():
         with TestSession() as session:
             yield session
 
-    def make(analyzer: FakeAnalyzer) -> TestClient:
+    def make(analyzer: FakeAnalyzer, budget: int = 60_000) -> TestClient:
         app.dependency_overrides[get_session] = override_session
         app.dependency_overrides[get_analyzer] = lambda: analyzer
+        app.dependency_overrides[get_preprocessor] = lambda: LogPreprocessor(budget)
         return TestClient(app)
 
     yield make
     app.dependency_overrides.clear()
 
 
+def post(client, logs=SAMPLE_LOGS, **extra):
+    return client.post("/api/v1/incidents", json={"logs": logs, **extra})
+
+
 def test_logs_are_diagnosed_and_saved(client_factory):
     analyzer = FakeAnalyzer()
     client = client_factory(analyzer)
 
-    resp = client.post(
-        "/api/v1/incidents", json={"source": "log", "service": "checkout-api", "logs": SAMPLE_LOGS}
-    )
+    resp = post(client, source="log", service="checkout-api")
 
     assert resp.status_code == 201
     body = resp.json()
     assert body["status"] == "analyzed"
     assert body["diagnosis"]["probable_root_cause"] == "Database connection pool exhausted."
     assert body["diagnosis"]["recommended_steps"][1]["risk"] == "destructive"
+    assert body["warnings"] == []
     assert analyzer.calls == [SAMPLE_LOGS]
 
-    # Saved: retrievable by id and in the list.
+    runs = {r["agent"]: r for r in body["agent_runs"]}
+    assert runs["database"]["finding"]["summary"] == "Pool saturated."
+    assert runs["security"]["status"] == "skipped"
+    assert all(r["attempt"] == 1 for r in body["agent_runs"])
+
     fetched = client.get(f"/api/v1/incidents/{body['id']}").json()
     assert fetched["raw_logs"] == SAMPLE_LOGS
+    assert len(fetched["agent_runs"]) == 3
     assert [i["id"] for i in client.get("/api/v1/incidents").json()] == [body["id"]]
 
 
-def test_failed_analysis_is_still_saved(client_factory):
-    client = client_factory(FakeAnalyzer(fail=True))
-
-    resp = client.post("/api/v1/incidents", json={"logs": SAMPLE_LOGS})
-
-    assert resp.status_code == 201
-    body = resp.json()
+def test_failed_analysis_is_still_saved_with_runs(client_factory):
+    body = post(client_factory(FakeAnalyzer("fail"))).json()
     assert body["status"] == "failed"
     assert body["diagnosis"] is None
     assert "529" in body["error"]
+    assert body["agent_runs"][0]["status"] == "failed"
 
 
-def test_empty_logs_rejected(client_factory):
+def test_degraded_analysis_is_partial(client_factory):
+    body = post(client_factory(FakeAnalyzer("partial"))).json()
+    assert body["status"] == "partial"
+    assert body["diagnosis"] is not None
+    assert "database: timeout" in body["error"]
+
+
+def test_unverified_evidence_is_warned(client_factory):
+    body = post(client_factory(FakeAnalyzer()), logs="2026-12-17 ERROR something else\n").json()
+    assert any("not found verbatim" in w for w in body["warnings"])
+
+
+def test_nul_bytes_are_stripped_and_warned(client_factory):
+    analyzer = FakeAnalyzer()
+    body = post(
+        client_factory(analyzer), logs=SAMPLE_LOGS.replace("POST /orders 500", "\x00X")
+    ).json()
+    assert "\x00" not in analyzer.calls[0]
+    assert any("control characters" in w for w in body["warnings"])
+
+
+@pytest.mark.parametrize("logs", ["", "   \n  "])
+def test_empty_logs_rejected(client_factory, logs):
+    assert post(client_factory(FakeAnalyzer()), logs=logs).status_code == 422
+
+
+def test_oversized_request_rejected(client_factory, monkeypatch):
+    monkeypatch.setattr(get_settings(), "max_request_chars", 100)
+    assert post(client_factory(FakeAnalyzer()), logs="x" * 101).status_code == 413
+
+
+def test_long_logs_are_trimmed_not_rejected(client_factory):
+    analyzer = FakeAnalyzer()
+    logs = "".join(f"2026-12-17T10:00:00Z INFO request {i} ok\n" for i in range(2000))
+    resp = post(client_factory(analyzer, budget=5_000), logs=logs)
+    assert resp.status_code == 201
+    assert len(analyzer.calls[0]) <= 5_000
+    assert any("Logs were long" in w for w in resp.json()["warnings"])
+
+
+def test_retry_reanalyzes_failed_incident(client_factory):
+    client = client_factory(FakeAnalyzer("fail", "ok"))
+    incident_id = post(client).json()["id"]
+
+    resp = client.post(f"/api/v1/incidents/{incident_id}/retry")
+
+    assert resp.status_code == 200
+    body = resp.json()
+    assert (body["status"], body["attempts"], body["error"]) == ("analyzed", 2, None)
+    assert {r["attempt"] for r in body["agent_runs"]} == {1, 2}
+
+
+def test_retry_rejects_analyzed_and_unknown(client_factory):
     client = client_factory(FakeAnalyzer())
-    assert client.post("/api/v1/incidents", json={"logs": ""}).status_code == 422
+    incident_id = post(client).json()["id"]
+    assert client.post(f"/api/v1/incidents/{incident_id}/retry").status_code == 409
+    unknown = "00000000-0000-0000-0000-000000000000"
+    assert client.post(f"/api/v1/incidents/{unknown}/retry").status_code == 404
 
 
 def test_unknown_incident_returns_404(client_factory):
     client = client_factory(FakeAnalyzer())
     resp = client.get("/api/v1/incidents/00000000-0000-0000-0000-000000000000")
     assert resp.status_code == 404
+
+
+def test_check_schema_detects_outdated_database():
+    engine = create_engine("sqlite://")
+    with engine.begin() as conn:
+        conn.execute(text("CREATE TABLE incidents (id CHAR(32) PRIMARY KEY, source VARCHAR(32))"))
+    Base.metadata.create_all(engine)
+    with pytest.raises(RuntimeError, match="incidents.warnings"):
+        check_schema(engine)
