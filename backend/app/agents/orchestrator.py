@@ -1,5 +1,6 @@
 """Lead agent: triage -> domain specialists (concurrent) -> root-cause synthesis."""
 
+import re
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, wait
@@ -10,9 +11,17 @@ from app.analysis import AgentRunResult, AnalysisResult
 from app.config import Settings
 from app.errors import AnalysisError
 from app.llm import LLMClient, build_llm_client
-from app.schemas import Diagnosis, RecommendedStep, SpecialistFinding
+from app.schemas import Diagnosis, LogGroup, RecommendedStep, Severity, SpecialistFinding
+from app.security import screen_output
 
 _CONFIDENCE_RANK = {"low": 0, "medium": 1, "high": 2}
+
+# Only used when no model could write the report; checked from most to least severe.
+_SEVERITY_SIGNALS: tuple[tuple[Severity, re.Pattern[str]], ...] = (
+    ("critical", re.compile(r"\b(FATAL|CRITICAL|PANIC)\b|panic:|OOMKilled|OutOfMemory")),
+    ("high", re.compile(r"\b(ERROR|SEVERE)\b|Exception|Traceback")),
+    ("medium", re.compile(r"\bWARN(ING)?\b")),
+)
 
 
 class Orchestrator:
@@ -53,7 +62,7 @@ class Orchestrator:
             runs.append(
                 AgentRunResult(ROOT_CAUSE, "failed", latency_ms=self._ms(start), error=str(exc))
             )
-            diagnosis = _fallback_diagnosis(findings)
+            diagnosis = _fallback_diagnosis(findings, logs, service)
             if diagnosis is None:
                 raise AnalysisError(_failure_summary(runs), runs=runs) from exc
             model = next((r.model for r in runs if r.status == "ok"), None) or "fallback"
@@ -134,7 +143,8 @@ class Orchestrator:
             latency_ms=self._ms(start),
             input_tokens=response.input_tokens,
             output_tokens=response.output_tokens,
-            finding=response.parsed.model_dump(),
+            # A specialist's output is derived from untrusted logs, so screen it too.
+            finding=screen_output(response.parsed.model_dump())[0],
         )
 
     def _relevant_findings(
@@ -154,7 +164,7 @@ class Orchestrator:
 
 
 def _fallback_diagnosis(
-    findings: list[tuple[Specialist, SpecialistFinding]],
+    findings: list[tuple[Specialist, SpecialistFinding]], logs: str, service: str | None
 ) -> Diagnosis | None:
     """Deterministic, no-LLM diagnosis from specialist findings when synthesis fails."""
     if not findings:
@@ -166,12 +176,19 @@ def _fallback_diagnosis(
         for step in f.recommended_steps:
             steps.setdefault(step.description, step)
     return Diagnosis(
-        summary=f"Root-cause synthesis unavailable; based on the {spec.title} specialist. "
-        f"{best.summary}",
-        probable_root_cause=best.suspected_cause or best.summary,
+        severity=next((level for level, rx in _SEVERITY_SIGNALS if rx.search(logs)), "low"),
+        affected_service=service or "unknown",
+        root_cause=best.suspected_cause or best.summary,
+        log_description="Root-cause synthesis unavailable; based on the "
+        f"{spec.title} specialist, with severity estimated from log levels. {best.summary}",
+        log_groups=[
+            LogGroup(title=f"{s.title} findings", description=f.summary, lines=f.evidence[:5])
+            for s, f in findings
+            if f.evidence
+        ],
         confidence="low",
         evidence=evidence,
-        recommended_steps=list(steps.values()),
+        recommended_actions=list(steps.values()),
     )
 
 

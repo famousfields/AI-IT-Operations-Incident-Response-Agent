@@ -1,6 +1,9 @@
+import json
+from pathlib import Path
+
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import create_engine, text
+from sqlalchemy import create_engine, select, text
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
@@ -8,8 +11,9 @@ from app.analysis import AgentRunResult, AnalysisError, AnalysisResult
 from app.config import get_settings
 from app.db import Base, check_schema, get_session
 from app.main import app, get_analyzer, get_preprocessor
+from app.models import Incident
 from app.preprocess import LogPreprocessor
-from app.schemas import Diagnosis, RecommendedStep
+from app.schemas import Diagnosis, IncidentReport, LogGroup, RecommendedStep
 
 SAMPLE_LOGS = """\
 2026-12-17T10:02:11Z INFO  checkout-api Handling POST /orders
@@ -18,11 +22,20 @@ SAMPLE_LOGS = """\
 """
 
 DIAGNOSIS = Diagnosis(
-    summary="Orders failing with 500s.",
-    probable_root_cause="Database connection pool exhausted.",
+    severity="high",
+    affected_service="checkout-api",
+    root_cause="Database connection pool exhausted.",
+    log_description="Orders failing with 500s.",
+    log_groups=[
+        LogGroup(
+            title="Pool",
+            description="Pool errors.",
+            lines=["psycopg.OperationalError: connection pool exhausted (max=20)"],
+        )
+    ],
     confidence="high",
     evidence=["psycopg.OperationalError: connection pool exhausted (max=20)"],
-    recommended_steps=[
+    recommended_actions=[
         RecommendedStep(description="Check active DB connections", risk="safe"),
         RecommendedStep(description="Restart checkout-api pods", risk="destructive"),
     ],
@@ -106,8 +119,14 @@ def test_logs_are_diagnosed_and_saved(client_factory):
     assert resp.status_code == 201
     body = resp.json()
     assert body["status"] == "analyzed"
-    assert body["diagnosis"]["probable_root_cause"] == "Database connection pool exhausted."
-    assert body["diagnosis"]["recommended_steps"][1]["risk"] == "destructive"
+    report = body["report"]
+    assert report["incident_id"] == body["id"]
+    assert report["severity"] == "high"
+    assert report["affected_service"] == "checkout-api"
+    assert report["root_cause"] == "Database connection pool exhausted."
+    assert report["recommended_actions"][1]["risk"] == "destructive"
+    assert "diagnosis" not in body
+    IncidentReport.model_validate(report)
     assert body["warnings"] == []
     assert analyzer.calls == [SAMPLE_LOGS]
 
@@ -125,7 +144,7 @@ def test_logs_are_diagnosed_and_saved(client_factory):
 def test_failed_analysis_is_still_saved_with_runs(client_factory):
     body = post(client_factory(FakeAnalyzer("fail"))).json()
     assert body["status"] == "failed"
-    assert body["diagnosis"] is None
+    assert body["report"] is None
     assert "529" in body["error"]
     assert body["agent_runs"][0]["status"] == "failed"
 
@@ -133,7 +152,7 @@ def test_failed_analysis_is_still_saved_with_runs(client_factory):
 def test_degraded_analysis_is_partial(client_factory):
     body = post(client_factory(FakeAnalyzer("partial"))).json()
     assert body["status"] == "partial"
-    assert body["diagnosis"] is not None
+    assert body["report"] is not None
     assert "database: timeout" in body["error"]
 
 
@@ -203,3 +222,41 @@ def test_check_schema_detects_outdated_database():
     Base.metadata.create_all(engine)
     with pytest.raises(RuntimeError, match="incidents.warnings"):
         check_schema(engine)
+
+
+def test_submitted_service_overrides_the_models_answer(client_factory):
+    body = post(client_factory(FakeAnalyzer()), service="billing").json()
+    assert body["report"]["affected_service"] == "billing"
+
+
+def test_long_service_name_is_rejected(client_factory):
+    assert post(client_factory(FakeAnalyzer()), service="a" * 129).status_code == 422
+
+
+def test_failed_retry_keeps_the_earlier_report(client_factory):
+    client = client_factory(FakeAnalyzer("partial", "fail"))
+    before = post(client).json()
+
+    after = client.post(f"/api/v1/incidents/{before['id']}/retry").json()
+
+    assert after["status"] == "partial"
+    assert after["report"] == before["report"]
+    assert "529" in after["error"]
+
+
+def test_diagnosis_from_before_the_report_schema_can_be_retried(client_factory):
+    client = client_factory(FakeAnalyzer())
+    incident_id = post(client).json()["id"]
+    with next(app.dependency_overrides[get_session]()) as db:
+        incident = db.scalars(select(Incident)).one()
+        incident.diagnosis = {"summary": "old", "probable_root_cause": "old"}
+        db.commit()
+
+    assert client.get(f"/api/v1/incidents/{incident_id}").json()["report"] is None
+    retried = client.post(f"/api/v1/incidents/{incident_id}/retry")
+    assert retried.json()["report"]["severity"] == "high"
+
+
+def test_published_json_schema_matches_the_model():
+    path = Path(__file__).parents[2] / "docs" / "incident_report.schema.json"
+    assert json.loads(path.read_text(encoding="utf-8")) == IncidentReport.model_json_schema()

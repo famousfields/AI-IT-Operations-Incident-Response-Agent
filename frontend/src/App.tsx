@@ -1,7 +1,8 @@
 import { useCallback, useEffect, useState } from 'react'
+import { Actions } from './Actions'
 import { api } from './api'
-import type { Incident, IncidentDetail, Source } from './api'
-import { AgentRunsView, Badge, Evidence, Steps } from './AgentRunsView'
+import type { DecisionCreate, Incident, IncidentDetail, Source } from './api'
+import { AgentRunsView, Badge, Evidence } from './AgentRunsView'
 import { SAMPLES } from './samples'
 import './App.css'
 
@@ -17,20 +18,25 @@ function IncidentView({
   incident,
   onRetry,
   retrying,
+  onDecide,
 }: {
   incident: IncidentDetail
   onRetry: () => void
   retrying: boolean
+  onDecide: (actionId: string, payload: DecisionCreate) => Promise<void>
 }) {
-  const d = incident.diagnosis
+  const r = incident.report
   return (
     <div className="card">
       <div className="card-head">
-        <h2>{incident.service ?? 'Unknown service'}</h2>
+        <h2>{r?.affected_service ?? incident.service ?? 'Unknown service'}</h2>
         <Badge kind={incident.status}>{incident.status}</Badge>
-        {d && <Badge kind={`conf-${d.confidence}`}>{d.confidence} confidence</Badge>}
+        {r && <Badge kind={`sev-${r.severity}`}>{r.severity} severity</Badge>}
+        {r && <Badge kind={`conf-${r.confidence}`}>{r.confidence} confidence</Badge>}
       </div>
       <p className="muted">
+        ID {incident.id}
+        <br />
         {formatTime(incident.created_at)} · {incident.source}
         {incident.model && ` · ${incident.model}`}
         {incident.input_tokens != null &&
@@ -39,10 +45,10 @@ function IncidentView({
 
       {incident.error && (
         <div className={incident.status === 'partial' ? 'warning' : 'error'}>
-          {incident.status === 'partial' ? incident.error : `Analysis failed: ${incident.error}`}
+          {incident.status === 'failed' ? `Analysis failed: ${incident.error}` : incident.error}
         </div>
       )}
-      {incident.status !== 'analyzed' && (
+      {(incident.status !== 'analyzed' || !r) && (
         <button type="button" className="chip" onClick={onRetry} disabled={retrying}>
           {retrying ? 'Retrying…' : 'Retry analysis'}
         </button>
@@ -58,20 +64,35 @@ function IncidentView({
         </div>
       )}
 
-      {d && (
+      {r && (
         <>
-          <h3>Summary</h3>
-          <p>{d.summary}</p>
+          <h3>Root cause</h3>
+          <p>{r.root_cause}</p>
 
-          <h3>Probable root cause</h3>
-          <p>{d.probable_root_cause}</p>
+          <h3>What the logs show</h3>
+          <p>{r.log_description}</p>
+
+          {r.log_groups.length > 0 && (
+            <>
+              <h3>Related log lines</h3>
+              {r.log_groups.map((g, i) => (
+                <details className="agent-run" key={i}>
+                  <summary>
+                    <span className="agent-title">{g.title}</span>
+                    <span className="muted">{g.description}</span>
+                  </summary>
+                  <Evidence lines={g.lines} />
+                </details>
+              ))}
+            </>
+          )}
 
           <h3>Evidence</h3>
-          <Evidence lines={d.evidence} />
+          <Evidence lines={r.evidence} />
 
-          <h3>Recommended steps</h3>
+          <h3>Recommended actions</h3>
           <p className="muted">Suggestions only — nothing is executed automatically.</p>
-          <Steps steps={d.recommended_steps} />
+          <Actions actions={r.recommended_actions} onDecide={onDecide} />
         </>
       )}
 
@@ -131,6 +152,15 @@ export default function App() {
       setListError(e instanceof Error ? e.message : String(e))
     } finally {
       setRetrying(false)
+    }
+  }
+
+  async function decide(id: string, actionId: string, payload: DecisionCreate) {
+    try {
+      setSelected(await api.decideAction(id, actionId, payload))
+      setListError(null)
+    } catch (e) {
+      setListError(e instanceof Error ? e.message : String(e))
     }
   }
 
@@ -246,11 +276,11 @@ export default function App() {
                     className={`list-item ${selected?.id === i.id ? 'active' : ''}`}
                     onClick={() => void select(i.id)}
                   >
-                    <span className="title">{i.service ?? 'Unknown service'}</span>
+                    <span className="title">{i.report?.affected_service ?? i.service ?? 'Unknown service'}</span>
                     <Badge kind={i.status}>{i.status}</Badge>
-                    {i.diagnosis && <Badge kind={`conf-${i.diagnosis.confidence}`}>{i.diagnosis.confidence}</Badge>}
+                    {i.report && <Badge kind={`sev-${i.report.severity}`}>{i.report.severity}</Badge>}
                     <span className="muted sub">
-                      {i.diagnosis?.probable_root_cause ?? i.error ?? ''}
+                      {i.report?.root_cause ?? i.error ?? ''}
                     </span>
                     <span className="muted time">{formatTime(i.created_at)}</span>
                   </button>
@@ -266,6 +296,7 @@ export default function App() {
               incident={selected}
               onRetry={() => void retry(selected.id)}
               retrying={retrying}
+              onDecide={(actionId, payload) => decide(selected.id, actionId, payload)}
             />
           ) : (
             <div className="card empty">

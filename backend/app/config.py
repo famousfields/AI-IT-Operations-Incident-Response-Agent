@@ -53,6 +53,8 @@ class Settings(BaseSettings):
     # Requests above max_request_chars are rejected; logs above analysis_max_chars are
     # trimmed (head, tail and error context kept) before they reach the LLM.
     max_request_chars: int = 1_000_000
+    # What to do with lines that look like prompt injection: withhold them, or reject the request.
+    injection_mode: Literal["isolate", "reject"] = "isolate"
     analysis_max_chars: int = 60_000
 
     @field_validator("fallback_providers")

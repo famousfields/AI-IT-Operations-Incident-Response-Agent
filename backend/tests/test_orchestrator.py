@@ -116,8 +116,10 @@ def test_synthesis_failure_falls_back_to_specialist_findings():
     result = Orchestrator(llm).diagnose(DB_LOGS, None)
     assert result.degraded is True
     assert result.diagnosis.confidence == "low"
-    assert result.diagnosis.summary.startswith("Root-cause synthesis unavailable")
+    assert result.diagnosis.log_description.startswith("Root-cause synthesis unavailable")
     assert result.diagnosis.evidence == ["connection pool exhausted"]
+    assert result.diagnosis.severity == "high"
+    assert result.diagnosis.log_groups[0].lines == ["connection pool exhausted"]
     assert by_agent(result)["root_cause"].status == "failed"
 
 

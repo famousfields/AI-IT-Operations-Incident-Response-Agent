@@ -2,14 +2,19 @@ import threading
 from collections.abc import Callable
 
 from app.llm.base import LLMResponse
-from app.schemas import Diagnosis, RecommendedStep, SpecialistFinding
+from app.schemas import Diagnosis, LogGroup, RecommendedStep, SpecialistFinding
 
 DIAGNOSIS = Diagnosis(
-    summary="Pool exhausted.",
-    probable_root_cause="DB connection pool exhausted.",
+    severity="high",
+    affected_service="checkout-api",
+    root_cause="DB connection pool exhausted.",
+    log_description="Pool exhausted.",
+    log_groups=[
+        LogGroup(title="Pool", description="Pool errors.", lines=["connection pool exhausted"])
+    ],
     confidence="high",
     evidence=["connection pool exhausted"],
-    recommended_steps=[RecommendedStep(description="Check connections", risk="safe")],
+    recommended_actions=[RecommendedStep(description="Check connections", risk="safe")],
 )
 
 

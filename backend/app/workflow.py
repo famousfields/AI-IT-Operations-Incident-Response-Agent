@@ -8,7 +8,8 @@ from sqlalchemy.orm import Session
 from app.analysis import AgentRunResult, AnalysisError, Analyzer
 from app.models import AgentRun, Incident
 from app.preprocess import LogPreprocessor, PreparedLogs, unverified_evidence
-from app.schemas import IncidentCreate
+from app.schemas import Diagnosis, IncidentCreate
+from app.security import screen_output
 
 
 def run_incident_workflow(
@@ -40,22 +41,29 @@ def _analyze(incident: Incident, prepared: PreparedLogs, analyzer: Analyzer) -> 
         result = analyzer.diagnose(prepared.analyzed, incident.service)
     except AnalysisError as exc:
         _record_runs(incident, exc.runs)
-        incident.status = "failed"
         incident.error = str(exc)
-        incident.diagnosis = None
-        incident.model = incident.input_tokens = incident.output_tokens = None
-        incident.warnings = warnings
+        # A failed retry keeps the earlier diagnosis and its status.
+        if incident.diagnosis is None:
+            incident.status = "failed"
+            incident.warnings = warnings
         return
 
     _record_runs(incident, result.agent_runs)
-    unverified = unverified_evidence(result.diagnosis.evidence, prepared.analyzed)
+    screened, flagged = screen_output(result.diagnosis.model_dump())
+    diagnosis = Diagnosis.model_validate(screened)
+    if flagged:
+        warnings.append(f"Removed secrets or injected instructions from {flagged} output field(s).")
+    if incident.service:
+        diagnosis = diagnosis.model_copy(update={"affected_service": incident.service})
+    quoted = diagnosis.evidence + [line for g in diagnosis.log_groups for line in g.lines]
+    unverified = unverified_evidence(list(dict.fromkeys(quoted)), prepared.analyzed)
     if unverified:
         warnings.append(
-            f"{len(unverified)} evidence line(s) were not found verbatim in the logs; "
+            f"{len(unverified)} quoted log line(s) were not found verbatim in the logs; "
             "double-check them."
         )
     incident.warnings = warnings
-    incident.diagnosis = result.diagnosis.model_dump()
+    incident.diagnosis = diagnosis.model_dump() | {"analysis_attempt": incident.attempts}
     incident.model = result.model
     incident.input_tokens = result.input_tokens
     incident.output_tokens = result.output_tokens

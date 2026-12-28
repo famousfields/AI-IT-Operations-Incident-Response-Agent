@@ -4,6 +4,7 @@ import re
 from dataclasses import dataclass, field
 
 from app.errors import InvalidLogsError
+from app.security import WITHHELD, isolate_suspicious_lines, redact
 
 _ANSI_RE = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|\x1b\[[0-?]*[ -/]*[@-~]|\x1b[@-_]")
 _CONTROL_RE = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -23,24 +24,6 @@ _TIMESTAMP_PREFIX_RE = re.compile(
     r"^\s*\[?\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}[.,\d]*(Z|[+-]\d{2}:?\d{2})?\]?\s*"
 )
 
-_REDACTIONS: tuple[tuple[re.Pattern[str], str], ...] = (
-    (
-        re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----"),
-        "[REDACTED PRIVATE KEY]",
-    ),
-    (re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9\-._~+/]+=*"), r"\1 [REDACTED]"),
-    (re.compile(r"\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]+"), "[REDACTED JWT]"),
-    (re.compile(r"\b(AKIA|ASIA)[0-9A-Z]{16}\b"), "[REDACTED AWS KEY]"),
-    (re.compile(r"(\b[a-z][a-z0-9+.-]*://[^/\s:@]+:)[^@\s/]+@", re.IGNORECASE), r"\1[REDACTED]@"),
-    (
-        re.compile(
-            r"(?i)\b(password|passwd|pwd|secret|api[_-]?key|access[_-]?token|auth[_-]?token"
-            r"|client[_-]?secret)(\"?\s*[=:]\s*)(\"[^\"]*\"|'[^']*'|[^\s,;&\"']+)"
-        ),
-        r"\1\2[REDACTED]",
-    ),
-)
-
 _MAX_LINE_CHARS = 4000
 _MARKER_COST = 40
 
@@ -53,8 +36,9 @@ class PreparedLogs:
 
 
 class LogPreprocessor:
-    def __init__(self, analysis_max_chars: int):
+    def __init__(self, analysis_max_chars: int, injection_mode: str = "isolate"):
         self._budget = analysis_max_chars
+        self._injection_mode = injection_mode
 
     def prepare(self, raw: str) -> PreparedLogs:
         if _looks_binary(raw):
@@ -62,7 +46,7 @@ class LogPreprocessor:
         text, removed = _sanitize(raw)
         if not text.strip():
             raise InvalidLogsError("The logs are empty after removing control characters.")
-        text, redacted = _redact(text)
+        text, redacted = redact(text)
 
         warnings = []
         if removed:
@@ -71,7 +55,20 @@ class LogPreprocessor:
             warnings.append(f"Redacted {redacted} likely secret(s) before analysis and storage.")
         warnings += _quality_warnings(text)
 
-        analyzed, collapsed = _collapse_repeats(text)
+        screened, suspicious = isolate_suspicious_lines(text)
+        if suspicious:
+            if self._injection_mode == "reject":
+                raise InvalidLogsError(
+                    f"Rejected: {suspicious} line(s) look like instructions aimed at the AI."
+                )
+            if all(line in (WITHHELD, "") for line in screened.split("\n")):
+                raise InvalidLogsError("Every line looks like an instruction aimed at the AI.")
+            warnings.append(
+                f"Possible prompt injection: withheld {suspicious} suspicious line(s) from the "
+                "AI. Review them in the raw logs."
+            )
+
+        analyzed, collapsed = _collapse_repeats(screened)
         if collapsed:
             warnings.append(f"Collapsed {collapsed} repeated line(s).")
         trimmed = _truncate(analyzed, self._budget)
@@ -98,14 +95,6 @@ def _sanitize(raw: str) -> tuple[str, int]:
     text = text.replace("\r\n", "\n").replace("\r", "\n")
     text, control = _CONTROL_RE.subn("", text)
     return text, ansi + control
-
-
-def _redact(text: str) -> tuple[str, int]:
-    total = 0
-    for pattern, replacement in _REDACTIONS:
-        text, n = pattern.subn(replacement, text)
-        total += n
-    return text, total
 
 
 def _quality_warnings(text: str) -> list[str]:

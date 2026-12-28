@@ -6,6 +6,7 @@ from dataclasses import dataclass
 
 from app.errors import CircuitOpenError, InvalidOutputError, LLMError
 from app.llm.base import LLMClient, LLMResponse, T
+from app.security import neutralize_delimiters
 
 
 @dataclass(frozen=True)
@@ -84,7 +85,7 @@ class ResilientLLMClient:
             return self._call(system, user, schema)
         except InvalidOutputError as exc:
             repair = (
-                f"{user}\n\n<previous_output>\n{exc.raw_text or ''}\n</previous_output>\n"
+                f"{user}\n\n<previous_output>\n{neutralize_delimiters(exc.raw_text or '')}\n</previous_output>\n"
                 f"That output failed schema validation ({exc}). "
                 "Reply again with only output that matches the schema."
             )

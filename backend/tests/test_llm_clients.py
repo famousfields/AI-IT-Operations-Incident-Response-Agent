@@ -4,6 +4,7 @@ import anthropic
 import httpx
 import pytest
 from google.genai import errors as genai_errors
+from pydantic import ValidationError
 
 from app.config import Settings
 from app.errors import InvalidOutputError, LLMError
@@ -188,3 +189,18 @@ def test_claude_sdk_retries_disabled_and_timeout_set():
     client = ClaudeClient(Settings(anthropic_api_key="k", llm_timeout_s=12, _env_file=None))
     assert client._client.max_retries == 0
     assert client._client.timeout == 12
+
+
+@pytest.mark.parametrize("severity", ["urgent", "Critical", "sev1"])
+def test_severity_outside_the_defined_levels_is_invalid_output(severity):
+    bad = DIAGNOSIS.model_dump_json().replace('"severity":"high"', f'"severity":"{severity}"')
+
+    with pytest.raises(InvalidOutputError):
+        gemini(FakeGenai(gemini_response(parsed=None, text=bad))).generate("s", "u", Diagnosis)
+
+    try:
+        Diagnosis.model_validate_json(bad)
+    except ValidationError as exc:
+        error = exc
+    with pytest.raises(InvalidOutputError):
+        claude(FakeAnthropic(error=error)).generate("s", "u", Diagnosis)

@@ -200,6 +200,7 @@ button.primary:disabled {
   background: var(--ok-bg);
   color: var(--ok);
 }
+.badge-sev-medium,
 .badge-caution,
 .badge-partial,
 .badge-timeout,
@@ -207,6 +208,8 @@ button.primary:disabled {
   background: var(--warn-bg);
   color: var(--warn);
 }
+.badge-sev-critical,
+.badge-sev-high,
 .badge-failed,
 .badge-destructive,
 .badge-conf-low {

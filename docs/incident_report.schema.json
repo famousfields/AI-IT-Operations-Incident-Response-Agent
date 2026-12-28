@@ -1,0 +1,175 @@
+{
+  "$defs": {
+    "LogGroup": {
+      "properties": {
+        "title": {
+          "description": "Short name for what these lines have in common.",
+          "title": "Title",
+          "type": "string"
+        },
+        "description": {
+          "description": "One or two sentences on what the group shows.",
+          "title": "Description",
+          "type": "string"
+        },
+        "lines": {
+          "description": "Up to 5 representative lines, copied exactly.",
+          "items": {
+            "type": "string"
+          },
+          "title": "Lines",
+          "type": "array"
+        }
+      },
+      "required": [
+        "title",
+        "description",
+        "lines"
+      ],
+      "title": "LogGroup",
+      "type": "object"
+    },
+    "ReportAction": {
+      "description": "A recommended step after the app's own policy has been applied to it.",
+      "properties": {
+        "action_id": {
+          "title": "Action Id",
+          "type": "string"
+        },
+        "description": {
+          "title": "Description",
+          "type": "string"
+        },
+        "command": {
+          "anyOf": [
+            {
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Null until approved, and always if prohibited.",
+          "title": "Command"
+        },
+        "command_withheld": {
+          "title": "Command Withheld",
+          "type": "boolean"
+        },
+        "risk": {
+          "enum": [
+            "safe",
+            "caution",
+            "destructive"
+          ],
+          "title": "Risk",
+          "type": "string"
+        },
+        "approval": {
+          "enum": [
+            "automatic",
+            "required",
+            "approved",
+            "rejected",
+            "prohibited"
+          ],
+          "title": "Approval",
+          "type": "string"
+        }
+      },
+      "required": [
+        "action_id",
+        "description",
+        "command",
+        "command_withheld",
+        "risk",
+        "approval"
+      ],
+      "title": "ReportAction",
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "description": "The published report. Its JSON schema is docs/incident_report.schema.json.",
+  "properties": {
+    "severity": {
+      "description": "Exactly one of:\n- critical: A service or its core function is down, data is being lost, or a security breach is in progress.\n- high: A major function is failing or badly degraded for many requests, without a full outage.\n- medium: Degradation is limited or intermittent, has a workaround, or recovers by itself.\n- low: No user impact; warnings or noise worth tracking.",
+      "enum": [
+        "critical",
+        "high",
+        "medium",
+        "low"
+      ],
+      "title": "Severity",
+      "type": "string"
+    },
+    "affected_service": {
+      "description": "The given service name; if none was given, the one named in the logs, else \"unknown\".",
+      "minLength": 1,
+      "title": "Affected Service",
+      "type": "string"
+    },
+    "root_cause": {
+      "description": "The most probable root cause.",
+      "minLength": 1,
+      "title": "Root Cause",
+      "type": "string"
+    },
+    "log_description": {
+      "description": "Detailed but concise account of what the logs show, in 3 to 6 sentences.",
+      "minLength": 1,
+      "title": "Log Description",
+      "type": "string"
+    },
+    "log_groups": {
+      "description": "Related log lines, grouped. At most 6.",
+      "items": {
+        "$ref": "#/$defs/LogGroup"
+      },
+      "title": "Log Groups",
+      "type": "array"
+    },
+    "confidence": {
+      "enum": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "title": "Confidence",
+      "type": "string"
+    },
+    "evidence": {
+      "description": "Exact log lines that support the diagnosis.",
+      "items": {
+        "type": "string"
+      },
+      "title": "Evidence",
+      "type": "array"
+    },
+    "recommended_actions": {
+      "items": {
+        "$ref": "#/$defs/ReportAction"
+      },
+      "title": "Recommended Actions",
+      "type": "array"
+    },
+    "incident_id": {
+      "format": "uuid",
+      "title": "Incident Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "severity",
+    "affected_service",
+    "root_cause",
+    "log_description",
+    "log_groups",
+    "confidence",
+    "evidence",
+    "recommended_actions",
+    "incident_id"
+  ],
+  "title": "IncidentReport",
+  "type": "object"
+}

@@ -48,6 +48,21 @@ Providers are pluggable ([backend/app/llm/](backend/app/llm/)): **Gemini** (defa
 
 Working on the repo with Claude Code: see [CLAUDE.md](CLAUDE.md) and [.claude/](.claude/) for the hooks, subagents, skills and permissions.
 
+## Incident report format
+
+Every analyzed incident has a `report` that follows [docs/incident_report.schema.json](docs/incident_report.schema.json): `incident_id`, `severity`, `affected_service`, `root_cause`, `recommended_actions`, a concise `log_description`, and related lines in `log_groups`. A failed analysis has no report.
+
+| Severity | Meaning |
+|---|---|
+| `critical` | A service or its core function is down, data is being lost, or a security breach is in progress. |
+| `high` | A major function is failing or badly degraded for many requests, without a full outage. |
+| `medium` | Degradation is limited or intermittent, has a workaround, or recovers by itself. |
+| `low` | No user impact; warnings or noise worth tracking. |
+
+## Security
+
+Protections against prompt injection, and which actions need human approval: [docs/SECURITY.md](docs/SECURITY.md).
+
 ## Quick start
 
 ```bash

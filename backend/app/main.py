@@ -12,9 +12,10 @@ from app.analysis import Analyzer
 from app.config import get_settings
 from app.db import Base, check_schema, engine, get_session
 from app.errors import InvalidLogsError
-from app.models import Incident
+from app.models import ActionDecision, Incident
 from app.preprocess import LogPreprocessor
-from app.schemas import IncidentCreate, IncidentDetail, IncidentRead
+from app.schemas import DecisionCreate, IncidentCreate, IncidentDetail, IncidentRead
+from app.security import is_suspicious
 from app.workflow import retry_incident_workflow, run_incident_workflow
 
 
@@ -36,7 +37,8 @@ def get_analyzer() -> Analyzer:
 
 @lru_cache
 def get_preprocessor() -> LogPreprocessor:
-    return LogPreprocessor(get_settings().analysis_max_chars)
+    settings = get_settings()
+    return LogPreprocessor(settings.analysis_max_chars, settings.injection_mode)
 
 
 DbSession = Annotated[Session, Depends(get_session)]
@@ -58,6 +60,10 @@ def create_incident(
 ) -> Incident:
     if len(payload.logs) > get_settings().max_request_chars:
         raise HTTPException(status.HTTP_413_CONTENT_TOO_LARGE, "Logs are too large.")
+    if payload.service and is_suspicious(payload.service):
+        raise HTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT, "The service name looks like an instruction."
+        )
     try:
         prepared = preprocessor.prepare(payload.logs)
     except InvalidLogsError as exc:
@@ -73,9 +79,36 @@ def retry_incident(
     preprocessor: PreprocessorDep,
 ) -> Incident:
     incident = _get_or_404(db, incident_id)
-    if incident.status == "analyzed":
+    if incident.status == "analyzed" and IncidentRead.model_validate(incident).report:
         raise HTTPException(status.HTTP_409_CONFLICT, "Incident is already fully analyzed.")
-    return retry_incident_workflow(incident, preprocessor, analyzer, db)
+    try:
+        return retry_incident_workflow(incident, preprocessor, analyzer, db)
+    except InvalidLogsError as exc:
+        db.rollback()
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
+
+
+@app.post(
+    "/api/v1/incidents/{incident_id}/actions/{action_id}/decision", response_model=IncidentDetail
+)
+def decide_action(
+    incident_id: uuid.UUID, action_id: str, payload: DecisionCreate, db: DbSession
+) -> Incident:
+    """Records a human decision. Approving reveals the command; nothing is executed."""
+    incident = _get_or_404(db, incident_id)
+    report = IncidentRead.model_validate(incident).report
+    actions = report.recommended_actions if report else []
+    action = next((a for a in actions if a.action_id == action_id), None)
+    if action is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Action not found.")
+    if action.approval in ("automatic", "prohibited"):
+        raise HTTPException(
+            status.HTTP_409_CONFLICT, f"This action is {action.approval}; it can't be decided."
+        )
+    incident.decisions.append(ActionDecision(action_id=action_id, **payload.model_dump()))
+    db.commit()
+    db.refresh(incident)
+    return incident
 
 
 @app.get("/api/v1/incidents", response_model=list[IncidentRead])

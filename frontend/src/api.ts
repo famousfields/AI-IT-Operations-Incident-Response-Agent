@@ -10,12 +10,42 @@ export interface RecommendedStep {
   risk: Risk
 }
 
-export interface Diagnosis {
-  summary: string
-  probable_root_cause: string
+export type Severity = 'critical' | 'high' | 'medium' | 'low'
+
+export interface LogGroup {
+  title: string
+  description: string
+  lines: string[]
+}
+
+export type Approval = 'automatic' | 'required' | 'approved' | 'rejected' | 'prohibited'
+
+export interface ReportAction extends RecommendedStep {
+  action_id: string
+  command_withheld: boolean
+  approval: Approval
+}
+
+export interface Decision {
+  action_id: string
+  decision: 'approve' | 'reject'
+  reviewer: string
+  justification: string
+  created_at: string
+}
+
+export type DecisionCreate = Pick<Decision, 'decision' | 'reviewer' | 'justification'>
+
+export interface IncidentReport {
+  incident_id: string
+  severity: Severity
+  affected_service: string
+  root_cause: string
+  log_description: string
+  log_groups: LogGroup[]
   confidence: Confidence
   evidence: string[]
-  recommended_steps: RecommendedStep[]
+  recommended_actions: ReportAction[]
 }
 
 export type IncidentStatus = 'analyzed' | 'partial' | 'failed'
@@ -48,7 +78,8 @@ export interface Incident {
   source: Source
   service: string | null
   status: IncidentStatus
-  diagnosis: Diagnosis | null
+  report: IncidentReport | null
+  decisions: Decision[]
   error: string | null
   warnings: string[]
   attempts: number
@@ -100,5 +131,10 @@ export const api = {
   getIncident: (id: string) => request<IncidentDetail>(`/api/v1/incidents/${id}`),
   retryIncident: (id: string) =>
     request<IncidentDetail>(`/api/v1/incidents/${id}/retry`, { method: 'POST' }),
+  decideAction: (id: string, actionId: string, payload: DecisionCreate) =>
+    request<IncidentDetail>(`/api/v1/incidents/${id}/actions/${actionId}/decision`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
   health: () => request<{ status: string }>('/health'),
 }

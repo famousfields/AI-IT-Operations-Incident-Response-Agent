@@ -41,6 +41,26 @@ class Incident(Base):
         order_by="AgentRun.id",
         lazy="selectin",
     )
+    decisions: Mapped[list["ActionDecision"]] = relationship(
+        cascade="all, delete-orphan", order_by="ActionDecision.id", lazy="selectin"
+    )
+
+
+class ActionDecision(Base):
+    """A human's approval or rejection of one recommended action. Append-only."""
+
+    __tablename__ = "action_decisions"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    incident_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("incidents.id", ondelete="CASCADE"), index=True
+    )
+    action_id: Mapped[str] = mapped_column(String(16))
+    # approve | reject
+    decision: Mapped[str] = mapped_column(String(8))
+    reviewer: Mapped[str] = mapped_column(String(100))
+    justification: Mapped[str] = mapped_column(Text)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_now)
 
 
 class AgentRun(Base):
