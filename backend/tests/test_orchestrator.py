@@ -51,7 +51,9 @@ def test_triggers():
 
 def test_run_all_runs_every_specialist():
     llm = FakeLLM(handler())
-    runs = by_agent(Orchestrator(llm, run_all=True).diagnose("hello", None))
+    runs = by_agent(
+        Orchestrator(llm, run_all=True).diagnose(DB_LOGS.replace("psycopg", "hello"), None)
+    )
     assert all(runs[s.name].status == "ok" for s in DOMAIN_SPECIALISTS)
 
 

@@ -15,7 +15,7 @@ _LOG_LINE_RE = re.compile(
     r"|\b(TRACE|DEBUG|INFO|WARN(ING)?|ERROR|FATAL|CRITICAL|SEVERE|PANIC)\b"
     r"|^\s+at |File \".*\", line \d+|Traceback|Exception|^\s*\{.*\}\s*$"
 )
-_SIGNAL_RE = re.compile(
+SIGNAL_RE = re.compile(
     r"\b(WARN(ING)?|ERROR|ERR|FATAL|CRITICAL|SEVERE|PANIC)\b|Exception|Traceback|panic:"
     r"|^\s+at |File \".*\", line \d+|\bfail(ed|ure)?\b|\bkilled\b",
     re.IGNORECASE,
@@ -106,7 +106,7 @@ def _quality_warnings(text: str) -> list[str]:
             "This doesn't look like log output (few timestamps, levels or stack frames); "
             "the diagnosis may be unreliable."
         )
-    if not any(_SIGNAL_RE.search(line) for line in lines):
+    if not any(SIGNAL_RE.search(line) for line in lines):
         warnings.append(
             "No ERROR/WARN lines or stack traces found; the logs may not cover the failure."
         )
@@ -167,7 +167,7 @@ def _truncate(text: str, budget: int) -> str:
         tail -= 1
 
     for i in range(head, tail + 1):
-        if keep[i] or not _SIGNAL_RE.search(lines[i]):
+        if keep[i] or not SIGNAL_RE.search(lines[i]):
             continue
         window = range(max(0, i - 2), min(n, i + 3))
         new_group = not any(keep[j] for j in range(max(0, i - 3), i))

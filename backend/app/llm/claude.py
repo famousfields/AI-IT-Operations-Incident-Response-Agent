@@ -4,6 +4,7 @@ from pydantic import ValidationError
 from app.config import Settings
 from app.errors import InvalidOutputError, LLMError
 from app.llm.base import LLMResponse, T
+from app.validation import schema_error
 
 
 class ClaudeClient:
@@ -41,9 +42,7 @@ class ClaudeClient:
                 output_format=schema,
             )
         except ValidationError as exc:  # the SDK validates the reply against the schema
-            raise InvalidOutputError(
-                f"returned output that does not match the schema: {exc}", provider=self.provider
-            ) from exc
+            raise schema_error(exc, provider=self.provider, text=None) from exc
         except anthropic.APIConnectionError as exc:
             raise self._error(f"could not reach the API: {exc}", retryable=True) from exc
         except anthropic.RateLimitError as exc:

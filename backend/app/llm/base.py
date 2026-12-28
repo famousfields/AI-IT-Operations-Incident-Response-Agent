@@ -1,8 +1,8 @@
-import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Protocol, TypeVar
 
-from pydantic import BaseModel, ValidationError
+from pydantic import BaseModel
 
 T = TypeVar("T", bound=BaseModel)
 
@@ -19,17 +19,12 @@ class LLMResponse[T: BaseModel]:
 class LLMClient(Protocol):
     provider: str
 
-    def generate(self, system: str, user: str, schema: type[T]) -> LLMResponse[T]: ...
-
-
-_FENCE_RE = re.compile(r"^\s*```(?:json)?\s*|\s*```\s*$")
-
-
-def parse_json_output[T: BaseModel](schema: type[T], text: str | None) -> T | None:
-    """Best-effort local repair: accept JSON wrapped in markdown code fences."""
-    if not text:
-        return None
-    try:
-        return schema.model_validate_json(_FENCE_RE.sub("", text))
-    except ValidationError:
-        return None
+    def generate(
+        self,
+        system: str,
+        user: str,
+        schema: type[T],
+        validate: Callable[[T], None] | None = None,
+    ) -> LLMResponse[T]:
+        """`validate` raises InvalidOutputError to reject a reply that parsed."""
+        ...

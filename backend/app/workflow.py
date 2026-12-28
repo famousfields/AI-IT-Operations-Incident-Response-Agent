@@ -6,10 +6,12 @@ Failed and partial analyses are saved too, so nothing is lost and they can be re
 from sqlalchemy.orm import Session
 
 from app.analysis import AgentRunResult, AnalysisError, Analyzer
+from app.errors import InvalidOutputError
 from app.models import AgentRun, Incident
-from app.preprocess import LogPreprocessor, PreparedLogs, unverified_evidence
+from app.preprocess import LogPreprocessor, PreparedLogs
 from app.schemas import Diagnosis, IncidentCreate
 from app.security import screen_output
+from app.validation import validate_output
 
 
 def run_incident_workflow(
@@ -41,27 +43,23 @@ def _analyze(incident: Incident, prepared: PreparedLogs, analyzer: Analyzer) -> 
         result = analyzer.diagnose(prepared.analyzed, incident.service)
     except AnalysisError as exc:
         _record_runs(incident, exc.runs)
-        incident.error = str(exc)
-        # A failed retry keeps the earlier diagnosis and its status.
-        if incident.diagnosis is None:
-            incident.status = "failed"
-            incident.warnings = warnings
+        _record_failure(incident, str(exc), warnings)
         return
 
     _record_runs(incident, result.agent_runs)
+    # The required gate: nothing is saved as a report unless it passes, whatever produced it.
+    try:
+        validate_output(result.diagnosis, logs=prepared.analyzed, service=incident.service)
+    except InvalidOutputError as exc:
+        _record_runs(incident, [AgentRunResult("validation", "failed", error=str(exc))])
+        _record_failure(incident, str(exc), warnings)
+        return
     screened, flagged = screen_output(result.diagnosis.model_dump())
     diagnosis = Diagnosis.model_validate(screened)
     if flagged:
         warnings.append(f"Removed secrets or injected instructions from {flagged} output field(s).")
     if incident.service:
         diagnosis = diagnosis.model_copy(update={"affected_service": incident.service})
-    quoted = diagnosis.evidence + [line for g in diagnosis.log_groups for line in g.lines]
-    unverified = unverified_evidence(list(dict.fromkeys(quoted)), prepared.analyzed)
-    if unverified:
-        warnings.append(
-            f"{len(unverified)} quoted log line(s) were not found verbatim in the logs; "
-            "double-check them."
-        )
     incident.warnings = warnings
     incident.diagnosis = diagnosis.model_dump() | {"analysis_attempt": incident.attempts}
     incident.model = result.model
@@ -75,6 +73,14 @@ def _analyze(incident: Incident, prepared: PreparedLogs, analyzer: Analyzer) -> 
     else:
         incident.status = "analyzed"
         incident.error = None
+
+
+def _record_failure(incident: Incident, error: str, warnings: list[str]) -> None:
+    incident.error = error
+    # A failed retry keeps the earlier diagnosis and its status.
+    if incident.diagnosis is None:
+        incident.status = "failed"
+        incident.warnings = warnings
 
 
 def _record_runs(incident: Incident, runs: list[AgentRunResult]) -> None:

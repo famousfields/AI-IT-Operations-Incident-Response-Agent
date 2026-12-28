@@ -80,16 +80,40 @@ class ResilientLLMClient:
         self._sleep = sleep
         self._rng = rng or random.Random()
 
-    def generate(self, system: str, user: str, schema: type[T]) -> LLMResponse[T]:
+    def generate(
+        self,
+        system: str,
+        user: str,
+        schema: type[T],
+        validate: Callable[[T], None] | None = None,
+    ) -> LLMResponse[T]:
         try:
-            return self._call(system, user, schema)
+            return self._checked(system, user, schema, validate)
         except InvalidOutputError as exc:
             repair = (
                 f"{user}\n\n<previous_output>\n{neutralize_delimiters(exc.raw_text or '')}\n</previous_output>\n"
-                f"That output failed schema validation ({exc}). "
-                "Reply again with only output that matches the schema."
+                f"That output was rejected. {neutralize_delimiters(str(exc))}. "
+                "Fix this and reply again with only output that matches the schema. "
+                "Quote log lines exactly and state nothing the logs do not support."
             )
-            return self._call(system, repair, schema)
+            return self._checked(system, repair, schema, validate)
+
+    def _checked(
+        self,
+        system: str,
+        user: str,
+        schema: type[T],
+        validate: Callable[[T], None] | None,
+    ) -> LLMResponse[T]:
+        response = self._call(system, user, schema)
+        if validate:
+            try:
+                validate(response.parsed)
+            except InvalidOutputError as exc:
+                raise InvalidOutputError(
+                    str(exc), provider=self.provider, raw_text=response.parsed.model_dump_json()
+                ) from exc
+        return response
 
     def _call(self, system: str, user: str, schema: type[T]) -> LLMResponse[T]:
         attempt = 0
@@ -121,11 +145,17 @@ class FallbackLLMClient:
         self._clients = list(clients)
         self.provider = "+".join(c.provider for c in self._clients)
 
-    def generate(self, system: str, user: str, schema: type[T]) -> LLMResponse[T]:
+    def generate(
+        self,
+        system: str,
+        user: str,
+        schema: type[T],
+        validate: Callable[[T], None] | None = None,
+    ) -> LLMResponse[T]:
         failures = []
         for client in self._clients:
             try:
-                return client.generate(system, user, schema)
+                return client.generate(system, user, schema, validate)
             except LLMError as exc:
                 failures.append(f"{exc.provider}: {exc}")
         raise LLMError("; ".join(failures), provider=self.provider, retryable=False)
@@ -140,5 +170,11 @@ class UnconfiguredClient:
     def __init__(self, message: str):
         self._message = message
 
-    def generate(self, system: str, user: str, schema: type[T]) -> LLMResponse[T]:
+    def generate(
+        self,
+        system: str,
+        user: str,
+        schema: type[T],
+        validate: Callable[[T], None] | None = None,
+    ) -> LLMResponse[T]:
         raise LLMError(self._message, provider=self.provider, retryable=False)

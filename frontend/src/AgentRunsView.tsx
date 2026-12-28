@@ -5,6 +5,7 @@ const TITLES: Record<string, string> = {
   performance: 'Performance',
   database: 'Database',
   root_cause: 'Root cause (lead)',
+  validation: 'Output validation',
 }
 
 export function Badge({ kind, children }: { kind: string; children: React.ReactNode }) {

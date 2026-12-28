@@ -3,8 +3,9 @@ from google.genai import errors as genai_errors
 from google.genai import types as genai_types
 
 from app.config import Settings
-from app.errors import InvalidOutputError, LLMError
-from app.llm.base import LLMResponse, T, parse_json_output
+from app.errors import LLMError
+from app.llm.base import LLMResponse, T
+from app.validation import parse_output
 
 _BLOCKED_FINISH = {"SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII"}
 
@@ -58,12 +59,7 @@ class GeminiClient:
 
         parsed = response.parsed
         if not isinstance(parsed, schema):
-            text = _response_text(response)
-            parsed = parse_json_output(schema, text)
-            if parsed is None:
-                raise InvalidOutputError(
-                    "returned no valid structured output", provider=self.provider, raw_text=text
-                )
+            parsed = parse_output(schema, _response_text(response), provider=self.provider)
 
         usage = response.usage_metadata
         return LLMResponse(

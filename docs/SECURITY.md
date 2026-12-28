@@ -26,3 +26,16 @@ Logs are untrusted: anyone who can write a log line can try to instruct the mode
 - Action descriptions and report text are always shown, even for gated actions.
 - Emails and IP addresses are not redacted.
 - Docker Compose still connects to PostgreSQL as a superuser.
+
+## Output validation
+
+Every model reply must pass four layers. A failure gets one correction attempt, then the next provider. The final report is checked again before it is saved.
+
+| Layer | Rejects |
+|---|---|
+| Syntax | Replies that are empty or not JSON |
+| Schema | Missing fields, wrong types, values outside the allowed set |
+| Semantic | No recommended action; confidence above low with no evidence; too many log groups or lines; severity that contradicts the logs |
+| Grounding | Quoted lines that are not in the logs; IP addresses, exception names, 3+ digit numbers or service names that are not in the logs |
+
+Grounding checks quotes and specific identifiers. It cannot tell whether the reasoning that connects them is correct.

@@ -4,6 +4,7 @@ import re
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, wait
+from functools import partial
 
 from app.agents.prompts import ROOT_CAUSE_PROMPT, SYSTEM_PROMPT, build_user_content, with_findings
 from app.agents.specialists import DOMAIN_SPECIALISTS, ROOT_CAUSE, Specialist
@@ -13,6 +14,7 @@ from app.errors import AnalysisError
 from app.llm import LLMClient, build_llm_client
 from app.schemas import Diagnosis, LogGroup, RecommendedStep, Severity, SpecialistFinding
 from app.security import screen_output
+from app.validation import validate_output
 
 _CONFIDENCE_RANK = {"low": 0, "medium": 1, "high": 2}
 
@@ -44,8 +46,9 @@ class Orchestrator:
 
     def diagnose(self, logs: str, service: str | None) -> AnalysisResult:
         user = build_user_content(logs, service)
+        validate = partial(validate_output, logs=logs, service=service)
         selected, runs = self._triage(logs)
-        runs += self._run_specialists(selected, user)
+        runs += self._run_specialists(selected, user, validate)
         degraded = any(r.status in ("failed", "timeout") for r in runs)
         findings = self._relevant_findings(runs)
 
@@ -54,10 +57,10 @@ class Orchestrator:
             if findings:
                 payload = [{"specialist": s.title, **f.model_dump()} for s, f in findings]
                 response = self._llm.generate(
-                    ROOT_CAUSE_PROMPT, with_findings(user, payload), Diagnosis
+                    ROOT_CAUSE_PROMPT, with_findings(user, payload), Diagnosis, validate
                 )
             else:
-                response = self._llm.generate(SYSTEM_PROMPT, user, Diagnosis)
+                response = self._llm.generate(SYSTEM_PROMPT, user, Diagnosis, validate)
         except AnalysisError as exc:
             runs.append(
                 AgentRunResult(ROOT_CAUSE, "failed", latency_ms=self._ms(start), error=str(exc))
@@ -101,14 +104,18 @@ class Orchestrator:
                 )
         return selected, skipped
 
-    def _run_specialists(self, selected: list[Specialist], user: str) -> list[AgentRunResult]:
+    def _run_specialists(
+        self, selected: list[Specialist], user: str, validate: Callable
+    ) -> list[AgentRunResult]:
         if not selected:
             return []
         start = self._clock()
         executor = ThreadPoolExecutor(
             max_workers=min(self._max_workers, len(selected)), thread_name_prefix="specialist"
         )
-        futures = {spec.name: executor.submit(self._run_one, spec, user) for spec in selected}
+        futures = {
+            spec.name: executor.submit(self._run_one, spec, user, validate) for spec in selected
+        }
         done, _ = wait(futures.values(), timeout=self._timeout)
         # Threads can't be killed; a straggler ends when its SDK call times out.
         executor.shutdown(wait=False, cancel_futures=True)
@@ -129,10 +136,10 @@ class Orchestrator:
                 )
         return runs
 
-    def _run_one(self, spec: Specialist, user: str) -> AgentRunResult:
+    def _run_one(self, spec: Specialist, user: str, validate: Callable) -> AgentRunResult:
         start = self._clock()
         try:
-            response = self._llm.generate(spec.system_prompt, user, SpecialistFinding)
+            response = self._llm.generate(spec.system_prompt, user, SpecialistFinding, validate)
         except Exception as exc:  # noqa: BLE001 - one specialist must never sink the analysis
             return AgentRunResult(spec.name, "failed", latency_ms=self._ms(start), error=str(exc))
         return AgentRunResult(
@@ -188,7 +195,8 @@ def _fallback_diagnosis(
         ],
         confidence="low",
         evidence=evidence,
-        recommended_actions=list(steps.values()),
+        recommended_actions=list(steps.values())
+        or [RecommendedStep(description="Review the quoted log lines", risk="safe")],
     )
 
 

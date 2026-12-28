@@ -6,7 +6,7 @@ from app.schemas import Diagnosis, LogGroup, RecommendedStep, SpecialistFinding
 
 DIAGNOSIS = Diagnosis(
     severity="high",
-    affected_service="checkout-api",
+    affected_service="unknown",
     root_cause="DB connection pool exhausted.",
     log_description="Pool exhausted.",
     log_groups=[
@@ -40,12 +40,14 @@ class FakeLLM:
         self._lock = threading.Lock()
         self.calls: list[tuple[str, str, type]] = []
 
-    def generate(self, system, user, schema):
+    def generate(self, system, user, schema, validate=None):
         with self._lock:
             self.calls.append((system, user, schema))
         result = self._handler(system, user, schema)
         if isinstance(result, BaseException):
             raise result
+        if validate:
+            validate(result)
         return LLMResponse(
             parsed=result,
             model=f"{self.provider}-model",

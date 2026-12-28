@@ -156,9 +156,11 @@ def test_degraded_analysis_is_partial(client_factory):
     assert "database: timeout" in body["error"]
 
 
-def test_unverified_evidence_is_warned(client_factory):
+def test_ungrounded_output_is_never_saved_as_a_report(client_factory):
     body = post(client_factory(FakeAnalyzer()), logs="2026-12-17 ERROR something else\n").json()
-    assert any("not found verbatim" in w for w in body["warnings"])
+    assert (body["status"], body["report"]) == ("failed", None)
+    assert "grounding validation failed" in body["error"]
+    assert body["agent_runs"][-1]["agent"] == "validation"
 
 
 def test_nul_bytes_are_stripped_and_warned(client_factory):
