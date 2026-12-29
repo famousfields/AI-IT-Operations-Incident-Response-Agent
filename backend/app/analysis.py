@@ -1,5 +1,6 @@
 """The contract between the workflow and whatever produces a diagnosis (see app/agents)."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -34,4 +35,8 @@ class AnalysisResult:
 
 
 class Analyzer(Protocol):
-    def diagnose(self, logs: str, service: str | None) -> AnalysisResult: ...
+    def diagnose(
+        self, logs: str, service: str | None, past: Sequence[dict[str, str]] = ()
+    ) -> AnalysisResult:
+        """`past` holds the root cause and resolution of similar, resolved incidents."""
+        ...

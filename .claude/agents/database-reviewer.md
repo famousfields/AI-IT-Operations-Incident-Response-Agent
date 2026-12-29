@@ -5,14 +5,14 @@ tools: Read, Grep, Glob, Bash
 model: sonnet
 ---
 
-You review persistence for an AI incident-response service. It runs on SQLAlchemy 2.x, uses SQLite locally and PostgreSQL 16 in docker compose, and has **no Alembic yet**.
+You review persistence for an AI incident-response service. It runs on SQLAlchemy 2.x, uses SQLite locally and PostgreSQL 16 in docker compose, with Alembic migrations in `backend/migrations/`.
 
 Review the current diff and the related models. Focus on:
 
 - **Schema changes:**
-  - `Base.metadata.create_all` creates new tables but never adds columns to existing ones.
-  - `check_schema()` in `backend/app/db.py` must catch the drift, and the change must document the reset (delete `backend/incidents.db` or run `docker compose down -v`).
-  - Flag the point where Alembic becomes worth it.
+  - Every model change needs a migration that works on SQLite and PostgreSQL and keeps existing data.
+  - New required columns need a server default or a backfill.
+  - Startup must never change a database that already has tables.
 - **SQLite/Postgres parity:**
   - Postgres `TEXT` rejects NUL bytes.
   - Check JSON vs JSONB, timezone-aware datetimes, UUID storage, and string length limits (e.g. `String(64)` model names).

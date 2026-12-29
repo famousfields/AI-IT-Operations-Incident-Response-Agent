@@ -12,12 +12,12 @@ The repo path contains `&` (`AI IT Operations & Incident Response Agent`), so `n
 Run in the background:
 
 ```bash
-cd backend && .venv/Scripts/python -m uvicorn app.main:app --reload --port 8000
+cd backend && .venv/Scripts/python -m alembic upgrade head && .venv/Scripts/python -m uvicorn app.main:app --reload --port 8000
 ```
 
 - If the dependencies are missing, first run `.venv/Scripts/python -m pip install -e ".[dev]"`.
 - The backend reads `.env` from the repo root or `backend/`. **Never read or print `.env`.** If a key is missing, ask the user to set `GOOGLE_API_KEY` (Gemini, the default) or `ANTHROPIC_API_KEY` with `ANALYSIS_PROVIDER=claude`.
-- **Schema error on startup** ("Database schema is out of date"): ask the user before deleting anything, because deleting wipes local incidents. Then delete `backend/incidents.db` and restart.
+- **Schema error on startup** ("Database schema is out of date"): run `.venv/Scripts/python -m alembic upgrade head` in `backend/` and restart. Incidents are kept; never delete the database.
 
 ## Frontend (port 5173)
 
@@ -41,4 +41,4 @@ Vite proxies `/api` and `/health` to `:8000`.
 docker compose up --build
 ```
 
-This starts Postgres, the API, and the web app on :5173. After a schema change, run `docker compose down -v` first. That deletes the database volume, so confirm with the user.
+This starts Postgres, the API, and the web app on :5173. The API container applies pending migrations when it starts.

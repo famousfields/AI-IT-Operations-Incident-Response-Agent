@@ -44,9 +44,28 @@ See [docs/DESIGN.md](docs/DESIGN.md) for the architecture, data model, API, and 
 
 Providers are pluggable ([backend/app/llm/](backend/app/llm/)): **Gemini** (default, has a free tier) or **Claude** (pay as you go). Choose with `ANALYSIS_PROVIDER=gemini|claude` in `.env`. `ANALYSIS_MODE=single` makes one call per incident instead of up to four. All settings are listed in [.env.example](.env.example). The backend reads `.env` from the repo root or from `backend/`.
 
-> **Schema changes:** there are no migrations yet. If the backend says the database schema is out of date, delete `backend/incidents.db`, or run `docker compose down -v` with Docker. Both delete the stored incidents.
+> **Schema changes:** an empty database is set up automatically. If the backend says an existing one is out of date, run `python -m alembic upgrade head` in `backend/`; your incidents are kept. `dev.cmd` and Docker do this for you.
 
 Working on the repo with Claude Code: see [CLAUDE.md](CLAUDE.md) and [.claude/](.claude/) for the hooks, subagents, skills and permissions.
+
+## Incident lifecycle
+
+1. **Submit:** `POST /api/v1/incidents` returns `202` immediately. The analysis runs in the background; poll `GET /api/v1/incidents/{id}` until `status` is no longer `queued` or `analyzing`.
+2. **Deduplicate:** if an open incident of the same service has the same error lines (ignoring times, IDs and numbers) and was seen in the last 24 hours, it is counted as a recurrence and returned with `200`. No LLM call is made, and the new logs are not stored.
+3. **Compare:** the closest earlier incidents are shown next to the diagnosis. The ones a person resolved are also given to the root-cause agent as hints.
+4. **Act:** approve or reject the recommended actions, then record the ones you carried out. The app never runs anything. `GET /api/v1/actions` lists what is waiting.
+5. **Resolve:** note what fixed it. That note is what similar incidents show later. Every step is kept in the incident's history.
+
+Background jobs and the rate limit (20 submissions or retries per minute per address) live in memory, so run one API process. Analyses cut off by a restart are marked for retry.
+
+## Measuring diagnosis quality
+
+`backend/evals/` holds 12 synthetic incidents with known causes. From `backend/`:
+
+```bash
+python -m evals.run          # shows how many LLM calls it would make
+python -m evals.run --yes    # makes them, with the configured provider
+```
 
 ## Incident report format
 
@@ -64,6 +83,8 @@ Every analyzed incident has a `report` that follows [docs/incident_report.schema
 Protections against prompt injection, and which actions need human approval: [docs/SECURITY.md](docs/SECURITY.md).
 
 ## Quick start
+
+On Windows, once the setup below has been done, `.\dev` starts both servers.
 
 ```bash
 cd backend

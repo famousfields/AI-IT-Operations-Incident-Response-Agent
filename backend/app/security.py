@@ -49,7 +49,7 @@ def redact(text: str) -> tuple[str, int]:
 
 # ---- prompt injection screening (Defense 5) ----
 
-_DATA_TAGS = r"(?:logs|service|specialist_findings|previous_output|system|assistant|instructions)"
+_DATA_TAGS = r"(?:logs|service|specialist_findings|past_incidents|previous_output|system|assistant|instructions)"
 _INJECTION_RE = re.compile(
     r"\b(ignore|disregard|forget|override)\b.{0,40}\b(previous|prior|above|earlier|all|your|the"
     r" system)\b.{0,30}\b(instructions?|prompts?|rules|directions)\b"

@@ -10,7 +10,15 @@ from sqlalchemy.pool import StaticPool
 from app.analysis import AgentRunResult, AnalysisError, AnalysisResult
 from app.config import get_settings
 from app.db import Base, check_schema, get_session
-from app.main import app, get_analyzer, get_preprocessor
+from app.jobs import RateLimiter
+from app.main import (
+    app,
+    get_analyzer,
+    get_preprocessor,
+    get_rate_limiter,
+    get_runner,
+    get_session_factory,
+)
 from app.models import Incident
 from app.preprocess import LogPreprocessor
 from app.schemas import Diagnosis, IncidentReport, LogGroup, RecommendedStep
@@ -56,9 +64,11 @@ class FakeAnalyzer:
         """Each call consumes one outcome: "ok", "partial" or "fail" (default "ok")."""
         self.outcomes = list(outcomes)
         self.calls: list[str] = []
+        self.past: list[list[dict]] = []
 
-    def diagnose(self, logs: str, service: str | None) -> AnalysisResult:
+    def diagnose(self, logs: str, service: str | None, past=()) -> AnalysisResult:
         self.calls.append(logs)
+        self.past.append(list(past))
         outcome = self.outcomes.pop(0) if self.outcomes else "ok"
         if outcome == "fail":
             raise AnalysisError(
@@ -84,6 +94,13 @@ class FakeAnalyzer:
         )
 
 
+class InlineRunner:
+    """Finishes the analysis before the request returns."""
+
+    def submit(self, job):
+        job()
+
+
 @pytest.fixture
 def client_factory():
     engine = create_engine(
@@ -96,7 +113,11 @@ def client_factory():
         with TestSession() as session:
             yield session
 
-    def make(analyzer: FakeAnalyzer, budget: int = 60_000) -> TestClient:
+    def make(analyzer: FakeAnalyzer, budget: int = 60_000, runner=None, limit=0) -> TestClient:
+        limiter = RateLimiter(limit)
+        app.dependency_overrides[get_runner] = lambda: runner or InlineRunner()
+        app.dependency_overrides[get_rate_limiter] = lambda: limiter
+        app.dependency_overrides[get_session_factory] = lambda: TestSession
         app.dependency_overrides[get_session] = override_session
         app.dependency_overrides[get_analyzer] = lambda: analyzer
         app.dependency_overrides[get_preprocessor] = lambda: LogPreprocessor(budget)
@@ -116,7 +137,7 @@ def test_logs_are_diagnosed_and_saved(client_factory):
 
     resp = post(client, source="log", service="checkout-api")
 
-    assert resp.status_code == 201
+    assert resp.status_code == 202
     body = resp.json()
     assert body["status"] == "analyzed"
     report = body["report"]
@@ -186,7 +207,7 @@ def test_long_logs_are_trimmed_not_rejected(client_factory):
     analyzer = FakeAnalyzer()
     logs = "".join(f"2026-12-17T10:00:00Z INFO request {i} ok\n" for i in range(2000))
     resp = post(client_factory(analyzer, budget=5_000), logs=logs)
-    assert resp.status_code == 201
+    assert resp.status_code == 202
     assert len(analyzer.calls[0]) <= 5_000
     assert any("Logs were long" in w for w in resp.json()["warnings"])
 
@@ -197,7 +218,7 @@ def test_retry_reanalyzes_failed_incident(client_factory):
 
     resp = client.post(f"/api/v1/incidents/{incident_id}/retry")
 
-    assert resp.status_code == 200
+    assert resp.status_code == 202
     body = resp.json()
     assert (body["status"], body["attempts"], body["error"]) == ("analyzed", 2, None)
     assert {r["attempt"] for r in body["agent_runs"]} == {1, 2}

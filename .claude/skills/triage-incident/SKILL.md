@@ -23,14 +23,16 @@ curl -s -X POST http://localhost:8000/api/v1/incidents -H "Content-Type: applica
   -d '{"service":"checkout-api","logs":"2026-12-17T10:02:12Z ERROR psycopg.OperationalError: connection pool exhausted (max=20)"}'
 ```
 
+The response is `202` with status `queued`. Poll `GET /api/v1/incidents/<id>` every few seconds until `status` is no longer `queued` or `analyzing`. A `200` means an open incident already has the same errors: `occurrences` went up and nothing was analyzed.
+
 ## Summarize
 
-From the JSON response, report:
+From the finished incident, report:
 
 - `status`: `analyzed`, `partial` (some agents failed or timed out), or `failed`; plus `error` if set.
 - `warnings`: input problems (truncation, redaction, non-log text) and unverified evidence.
 - `agent_runs` for the latest `attempts` value: each agent's status, provider/model, and latency. Specialists marked `skipped` didn't match the triage triggers.
-- `diagnosis`: the root cause, its confidence, and the recommended steps with their risk labels. Highlight any `destructive` steps.
+- `report`: the root cause, its confidence, and the recommended steps with their risk labels. Highlight any `destructive` steps.
 
 ## Retry
 
@@ -40,4 +42,4 @@ For a `failed` or `partial` incident:
 curl -s -X POST http://localhost:8000/api/v1/incidents/<id>/retry
 ```
 
-An incident that is already `analyzed` returns 409.
+This also returns `202`; poll as above. An incident that is `analyzed`, in progress or resolved returns 409.

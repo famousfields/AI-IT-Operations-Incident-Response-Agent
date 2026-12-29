@@ -71,6 +71,7 @@
             "required",
             "approved",
             "rejected",
+            "executed",
             "prohibited"
           ],
           "title": "Approval",

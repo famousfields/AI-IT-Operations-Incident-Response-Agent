@@ -7,6 +7,7 @@ dependencies = [
     "fastapi>=0.115",
     "uvicorn[standard]>=0.30",
     "sqlalchemy>=2.0",
+    "alembic>=1.16",
     "psycopg[binary]>=3.2",
     "pydantic-settings>=2.4",
     "google-genai>=3.11",
@@ -33,3 +34,7 @@ testpaths = ["tests"]
 [tool.ruff]
 line-length = 100
 target-version = "py312"
+
+[tool.ruff.lint.isort]
+# backend/migrations holds our scripts; `alembic` itself is a dependency.
+known-third-party = ["alembic"]

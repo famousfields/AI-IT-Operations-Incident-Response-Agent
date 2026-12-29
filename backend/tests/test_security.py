@@ -117,8 +117,8 @@ def test_models_are_given_no_tools():
 
 
 class ActionAnalyzer(FakeAnalyzer):
-    def diagnose(self, logs, service):
-        result = super().diagnose(logs, service)
+    def diagnose(self, logs, service, past=()):
+        result = super().diagnose(logs, service, past)
         result.diagnosis = DIAGNOSIS.model_copy(
             update={
                 "recommended_actions": [

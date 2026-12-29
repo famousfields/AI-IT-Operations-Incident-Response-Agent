@@ -31,6 +31,14 @@ class Settings(BaseSettings):
     agent_max_concurrency: int = 3
     specialist_timeout_s: float = 90.0
 
+    # Incidents analyzed at the same time; the rest wait in a queue.
+    analysis_workers: int = 2
+    # Submissions and retries allowed per client address per minute; 0 turns the limit off.
+    rate_limit_per_minute: int = 20
+
+    # The same errors from the same service within this window count as one incident; 0 = never.
+    dedup_window_hours: int = 24
+
     llm_timeout_s: float = 30.0
     llm_max_attempts: int = 3
     llm_retry_base_delay_s: float = 0.5

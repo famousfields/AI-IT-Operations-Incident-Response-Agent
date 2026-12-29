@@ -6,7 +6,13 @@ from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor, wait
 from functools import partial
 
-from app.agents.prompts import ROOT_CAUSE_PROMPT, SYSTEM_PROMPT, build_user_content, with_findings
+from app.agents.prompts import (
+    ROOT_CAUSE_PROMPT,
+    SYSTEM_PROMPT,
+    build_user_content,
+    with_findings,
+    with_past_incidents,
+)
 from app.agents.specialists import DOMAIN_SPECIALISTS, ROOT_CAUSE, Specialist
 from app.analysis import AgentRunResult, AnalysisResult
 from app.config import Settings
@@ -44,13 +50,17 @@ class Orchestrator:
         self._timeout = specialist_timeout_s
         self._clock = clock
 
-    def diagnose(self, logs: str, service: str | None) -> AnalysisResult:
+    def diagnose(
+        self, logs: str, service: str | None, past: Sequence[dict[str, str]] = ()
+    ) -> AnalysisResult:
         user = build_user_content(logs, service)
         validate = partial(validate_output, logs=logs, service=service)
         selected, runs = self._triage(logs)
         runs += self._run_specialists(selected, user, validate)
         degraded = any(r.status in ("failed", "timeout") for r in runs)
         findings = self._relevant_findings(runs)
+        # Only the lead sees past incidents, so specialists judge the logs independently.
+        user = with_past_incidents(user, past)
 
         start = self._clock()
         try:

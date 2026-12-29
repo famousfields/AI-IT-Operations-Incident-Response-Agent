@@ -563,9 +563,14 @@ Ingestion → parse → classify → Claude Haiku analysis → Postgres → dash
   - A deterministic fallback diagnosis from specialist findings.
   - `POST /incidents/{id}/retry`, with the attempt recorded on each `agent_runs` row.
 - **Input hardening:** binary and empty rejection, ANSI/NUL stripping, secret redaction, repeat collapsing, smart truncation, quality and unverified-evidence warnings.
-- **Still open:**
-  - Async processing (202 + polling), because multi-agent requests can take tens of seconds.
-  - Alembic migrations.
+
+### Phase 1.6: MVP completion (done)
+Where this differs from the sections above, this is what was built:
+- **Async processing:** an in-process thread pool instead of `BackgroundTasks`, so slow LLM calls don't use up request threads. Interrupted analyses are marked for retry at startup.
+- **Knowledge base:** a fingerprint of all masked error lines, then word overlap compared in Python over the latest 500 diagnosed incidents. Unlike `tsvector`, this works on SQLite too. Move to pgvector when that window is too small.
+- **Lifecycle:** resolved is a separate field, not an analysis status. Approvals, resolution and the audit log are in place; approval state is derived from the append-only decisions.
+- **Alembic migrations, CI, a rate limit, list filters and 12 evaluation cases.**
+- **Not built:** structured `log_entries`, per-incident cost in dollars, component tests for the dashboard.
 
 ### Phase 2 — Orchestration & integrations
 - **LangGraph orchestration:** replace `ClaudeAnalysisService` with a `LangGraphAnalysisService` implementing the same `AnalysisService` interface. A multi-step graph: triage → gather context (KB search as a tool, fetch more log windows) → diagnose → plan remediation → self-check. Human approval becomes an explicit interrupt node.

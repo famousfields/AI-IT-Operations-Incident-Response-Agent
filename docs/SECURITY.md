@@ -24,6 +24,8 @@ Logs are untrusted: anyone who can write a log line can try to instruct the mode
 - Screening and the action policy are pattern matching. A rephrased or translated attack can get through.
 - Reviewer names are not authenticated. Approvals are a record, not access control.
 - Action descriptions and report text are always shown, even for gated actions.
+- Resolution notes reach the model as hints for similar incidents. They are redacted and screened, but anyone who can reach the API can write one.
+- The rate limit is per address and in memory. Behind the Docker proxy, all users share one address.
 - Emails and IP addresses are not redacted.
 - Docker Compose still connects to PostgreSQL as a superuser.
 

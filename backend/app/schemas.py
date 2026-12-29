@@ -63,7 +63,20 @@ class Diagnosis(BaseModel):
     recommended_actions: list[RecommendedStep]
 
 
-Approval = Literal["automatic", "required", "approved", "rejected", "prohibited"]
+Approval = Literal["automatic", "required", "approved", "rejected", "executed", "prohibited"]
+# "executed" records that a person ran an approved action. The app never runs anything.
+Decision = Literal["approve", "reject", "executed"]
+
+_APPROVAL_AFTER: dict[Decision, Approval] = {
+    "approve": "approved",
+    "reject": "rejected",
+    "executed": "executed",
+}
+ALLOWED_DECISIONS: dict[Approval, tuple[Decision, ...]] = {
+    "required": ("approve", "reject"),
+    "approved": ("reject", "executed"),
+    "rejected": ("approve",),
+}
 
 
 class ReportAction(BaseModel):
@@ -99,7 +112,7 @@ class SpecialistFinding(BaseModel):
 
 # ---- API ----
 
-IncidentStatus = Literal["analyzed", "partial", "failed"]
+IncidentStatus = Literal["queued", "analyzing", "analyzed", "partial", "failed"]
 AgentStatus = Literal["ok", "failed", "timeout", "skipped"]
 
 
@@ -139,18 +152,46 @@ class AgentRunRead(BaseModel):
 
 
 class DecisionCreate(BaseModel):
-    decision: Literal["approve", "reject"]
+    decision: Decision
     reviewer: str = Field(min_length=1, max_length=100)
-    justification: str = Field(min_length=10, max_length=1000)
+    justification: str = Field(
+        min_length=10, max_length=1000, description="Why; for an executed action, the outcome."
+    )
 
 
 class DecisionRead(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     action_id: str
-    decision: Literal["approve", "reject"]
+    decision: Decision
     reviewer: str
     justification: str
+    created_at: datetime
+
+
+class ResolutionCreate(BaseModel):
+    reviewer: str = Field(min_length=1, max_length=100)
+    notes: str = Field(
+        min_length=10, max_length=2000, description="What fixed it, or why it is open again."
+    )
+
+
+class SimilarIncident(BaseModel):
+    id: uuid.UUID
+    service: str | None
+    root_cause: str
+    resolution_notes: str | None
+    score: float = Field(description="0 to 1: how much the error lines have in common.")
+    exact_match: bool
+    created_at: datetime
+
+
+class AuditEventRead(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    event: str
+    actor: str
+    details: dict[str, Any]
     created_at: datetime
 
 
@@ -168,6 +209,11 @@ class IncidentRead(BaseModel):
     model: str | None
     input_tokens: int | None
     output_tokens: int | None
+    occurrences: int
+    last_seen_at: datetime | None
+    resolved_at: datetime | None
+    resolved_by: str | None
+    resolution_notes: str | None
     created_at: datetime
     decisions: list[DecisionRead]
 
@@ -194,8 +240,8 @@ class IncidentRead(BaseModel):
         key = action_id(self.id, attempt, step.description, step.command)
         approval = classify_action(step.description, step.command, step.risk)
         if approval == "required" and key in decisions:
-            approval = "approved" if decisions[key] == "approve" else "rejected"
-        show = approval in ("automatic", "approved")
+            approval = _APPROVAL_AFTER[decisions[key]]
+        show = approval in ("automatic", "approved", "executed")
         return ReportAction(
             action_id=key,
             description=step.description,
@@ -209,3 +255,12 @@ class IncidentRead(BaseModel):
 class IncidentDetail(IncidentRead):
     raw_logs: str
     agent_runs: list[AgentRunRead]
+    audit_events: list[AuditEventRead]
+
+
+class QueuedAction(BaseModel):
+    incident_id: uuid.UUID
+    service: str
+    severity: Severity
+    incident_created_at: datetime
+    action: ReportAction
