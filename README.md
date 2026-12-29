@@ -2,7 +2,7 @@
 
 ## Overview
 
-Build an AI agent that investigates software incidents, analyzes logs, identifies likely causes, and recommends fixes.
+AI agent that investigates software incidents, analyzes logs, identifies likely causes, and recommends fixes.
 
 ## What it does
 
